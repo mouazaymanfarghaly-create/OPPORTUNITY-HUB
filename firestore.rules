@@ -1,0 +1,58 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function myAdmin() { return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function isSuper() { return isAdmin() && myAdmin().role == 'super'; }
+    function canReadQuestion(data) {
+      return signedIn() && (!isAdmin() || isSuper() || data.gender == myAdmin().role);
+    }
+    function canReply(data) {
+      return isAdmin() && (isSuper() || data.gender == myAdmin().role);
+    }
+
+    match /users/{uid} {
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string
+        && request.resource.data.phone is string
+        && request.resource.data.governorate is string
+        && request.resource.data.gender in ['male','female'];
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      // Create and manage admin roles manually from Firebase Console only.
+      allow write: if false;
+    }
+
+    match /questions/{questionId} {
+      allow read: if canReadQuestion(resource.data);
+      allow create: if signedIn() && request.auth.token.email_verified == true
+        && request.resource.data.authorName == myProfile().name
+        && request.resource.data.gender == myProfile().gender
+        && request.resource.data.gender in ['male','female']
+        && request.resource.data.category in ['scholarships','courses','volunteering','projects']
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 5
+        && request.resource.data.text.size() <= 1200
+        && request.resource.data.reply == ''
+        && request.resource.data.status == 'open';
+      allow update: if canReply(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reply','repliedBy','repliedAt','status'])
+        && request.resource.data.reply is string
+        && request.resource.data.reply.size() <= 2000
+        && request.resource.data.status == 'answered';
+      allow delete: if isSuper();
+    }
+
+    match /stats/{docId} {
+      allow read: if signedIn() && docId == 'overview';
+      allow write: if false;
+    }
+  }
+}
